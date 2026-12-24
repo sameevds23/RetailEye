@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.streamlit/secrets.toml
+uploads/*
+!uploads/.gitkeep
+.env
+
+# Local model weights
+*.pt
+
+# Windows metadata
+desktop.ini

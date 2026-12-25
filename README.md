@@ -1,64 +1,231 @@
 # RetailEye
 
-RetailEye is an academic prototype for an AI-assisted retail CCTV monitoring and loss prevention system. This repository contains the Streamlit frontend and a Phase 2 recorded-video backend. It provides a local Streamlit workspace for processing uploaded recordings and reviewing incident workflows.
+**AI-Assisted Retail CCTV Monitoring and Loss-Prevention System**
+
+RetailEye is an academic prototype designed to assist retail staff in monitoring recorded CCTV footage. It detects and tracks people, monitors selected restricted areas, and generates alerts when specific events occur.
+
+The system captures evidence images and stores incident information so that staff can review flagged events through a central dashboard.
 
 ## Features
 
-- Four sections: Dashboard, Monitor, Incidents, and Settings.
-- Local MP4, AVI, and MOV upload with Streamlit's native video player and playback controls.
-- Upload file information and replace/remove controls.
-- Restricted-zone rectangle configuration with a simple visual preview.
-- Clearly labelled sample incident records, filters, details, and session review actions.
-- Settings saved locally to `config/settings.json`.
-- Light Warm Ivory + Soft Sage visual theme.
+### 1. Dashboard
+- Displays the total number of incidents.
+- Shows Pending, Reviewed and Dismissed incident counts.
+- Displays recent incidents with evidence images.
+- Provides an ENTRY and STAY incident breakdown.
+- Allows users to navigate to incidents using status filters.
 
-The Monitor uses OpenCV and Ultralytics YOLO11n with ByteTrack for CPU-compatible person detection and tracking. Confirmed restricted-zone entry and lingering events are persisted to Supabase with private evidence frames. Dashboard, incident review, and zones use the configured Supabase project. Browser playback format support depends on the browser's media codecs; MP4/H.264 is the most broadly supported option. AVI/MOV uploads are accepted, while playback depends on the codecs in those files.
+### 2. Monitor
+- Upload recorded CCTV videos in MP4, AVI and MOV formats.
+- Preview uploaded footage.
+- Configure rectangular restricted zones.
+- Set a lingering-time threshold.
+- Detect and track people in the video.
+- Generate incidents when configured conditions are met.
 
-## Technology
+### 3. Incident Detection
 
-Python 3.12, Streamlit, OpenCV, Ultralytics, Pandas, Pillow, and Supabase. The detector runs locally on CPU; no paid API is used. Google Fonts are requested for Space Grotesk and IBM Plex Mono; system fonts are used if those fonts are unavailable.
+RetailEye identifies two types of events:
 
-## Windows installation and run
+- **ENTRY:** A person enters a configured restricted area.
+- **STAY:** A person remains inside a restricted area beyond the configured time threshold.
 
-1. Install Python 3.12 and open PowerShell in this folder.
-2. Create and activate a virtual environment:
+The system captures an evidence image and records relevant incident details.
 
-   ```powershell
-   py -3.12 -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   ```
+### 4. Incident Management
+- View incidents in a visual evidence gallery.
+- Inspect captured evidence images.
+- Filter incidents by event type and review status.
+- Mark incidents as Pending, Reviewed or Dismissed.
+- Export incident records as CSV.
 
-3. Install dependencies and start the app:
+### 5. Settings
+- Manage available application storage preferences.
+- Configure local application preferences.
 
-   ```powershell
-   python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-   python -m pip install -r requirements.txt
-   python -m streamlit run app.py
-   ```
+## Technology Stack
 
-Streamlit opens the local app in a browser. In Monitor, select a local recording and use the native player controls to play, pause, and seek. Unsupported or damaged media may upload but not decode in the browser; try an MP4 encoded with H.264/AAC in that case.
+| Technology | Purpose |
+|---|---|
+| Python 3.12 | Main programming language |
+| Streamlit | Application interface |
+| OpenCV | Video processing |
+| YOLO11n | Person detection |
+| ByteTrack | Person tracking |
+| NumPy | Zone and coordinate calculations |
+| Supabase | Backend database and evidence storage |
+| PostgreSQL | Incident and zone data storage |
+| Pandas | Data handling and CSV export |
 
-## Project structure
+The detection pipeline runs locally using CPU-compatible inference. No paid AI API is required.
+
+## System Workflow
+
+1. The user uploads recorded CCTV footage.
+2. OpenCV reads and processes the video.
+3. YOLO11n detects people in the frames.
+4. ByteTrack tracks detected people across frames.
+5. The system checks whether tracked people enter or remain inside configured restricted zones.
+6. ENTRY and STAY incidents are generated when the configured conditions are satisfied.
+7. Evidence images and incident details are saved to Supabase.
+8. Staff review the generated incidents through the RetailEye dashboard.
+
+## Windows Installation and Setup
+
+### Prerequisites
+
+- Windows 10 or later.
+- Python 3.12.
+- Git (optional, for cloning the repository).
+- Internet connection for installing dependencies and downloading the detection model.
+
+### Step 1: Download the project
+
+Clone the repository:
+
+```powershell
+git clone https://github.com/sameevds23/RetailEye.git
+cd RetailEye
+```
+
+Alternatively, download the repository as a ZIP file and extract it.
+
+### Step 2: Create a virtual environment
+
+```powershell
+py -3.12 -m venv .venv
+```
+
+### Step 3: Install dependencies
+
+First install CPU-compatible PyTorch:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+```
+
+Then install the remaining project dependencies:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+### Step 4: Configure Supabase
+
+RetailEye requires a configured Supabase project.
+
+The project uses:
+- Supabase PostgreSQL for incident and restricted-zone records.
+- A private Supabase Storage bucket named `evidence` for captured evidence images.
+
+Create a local `.env` file in the project root and configure the Supabase credentials using the variable names expected by the application.
+
+Each teammate must obtain authorised access to the project credentials. Never upload `.env` or secret keys to GitHub.
+
+The required Supabase tables and storage bucket must be configured before running the application.
+
+### Step 5: Start RetailEye
+
+After completing the initial setup, double-click:
+
+```text
+START.bat
+```
+
+Alternatively, run:
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run app.py
+```
+
+The application will open in your browser at:
+
+`http://localhost:8501`
+
+To stop the application, use `STOP.bat` or stop the running Streamlit process.
+
+## Project Structure
 
 ```text
 RetailEye/
+│
 ├── app.py
 ├── requirements.txt
 ├── README.md
-├── .streamlit/config.toml
-├── pages/                 # Dashboard, monitor, incidents, settings views
-├── modules/sample_data.py # Frontend demonstration records
-├── config/settings.json   # Local preferences
-├── assets/                # Brand assets
-└── uploads/               # Local upload workspace
+├── START.bat
+├── STOP.bat
+│
+├── .streamlit/
+│   └── config.toml
+│
+├── modules/
+│   ├── video_processor.py
+│   ├── zone_rules.py
+│   └── supabase_repository.py
+│
+├── pages/
+│   ├── dashboard.py
+│   ├── monitor.py
+│   ├── incidents.py
+│   └── settings.py
+│
+├── assets/
+├── config/
+├── uploads/
+├── evidence/
+└── tests/
 ```
 
-## Phase 2 backend
+## Database and Storage
 
-The existing four-page interface is connected to server-side Supabase access. Monitor accepts recorded MP4, AVI, and MOV files, runs YOLO11n person-only inference with persistent ByteTrack IDs, and checks bottom-centre points against saved rectangular zones. ENTRY and STAY timestamps follow source-video time. Event frames are uploaded to the private `evidence` bucket; incident review status is stored in Supabase.
+RetailEye uses Supabase for persistent data storage.
 
-The repository uses the existing `incidents` columns `id`, `created_at`, `video_name`, `event_type`, `zone_id`, `zone_name`, `tracking_id`, `video_timestamp`, `evidence_path`, `review_status`, and `reviewed_at`; and `zones` columns `id`, `created_at`, `video_name`, `zone_name`, `x_min`, `y_min`, `x_max`, and `y_max`. Zones use 0–100 percentages and are associated with a video name. Existing Supabase tables and policies must permit the server-side key to read/write these rows and the private bucket. The application does not create or change schema or policies.
+The `incidents` table stores:
+- Incident ID and creation timestamp.
+- Video name and event type.
+- Restricted-zone information.
+- Temporary tracking ID.
+- Video timestamp.
+- Evidence image path.
+- Review status and review timestamp.
 
-For CPU-only PyTorch, install its Windows CPU wheels first with the command above, then install `requirements.txt`. The first processing run downloads the public `yolo11n.pt` model if it is not already cached.
+The `zones` table stores:
+- Zone ID and creation timestamp.
+- Associated video name.
+- Zone name.
+- Rectangular zone coordinates.
 
-Run focused tests with `python -m unittest discover -s tests -v`.
+Evidence images are stored in a private Supabase Storage bucket.
+
+The application uses the existing database schema and does not automatically create or modify database tables or security policies.
+
+## Testing
+
+Run the project tests using:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+The project includes tests for restricted-zone logic, incident status handling and video validation.
+
+## Limitations
+
+- Detection performance depends on video quality, lighting, camera angles and visibility.
+- Restricted-zone coordinates must be configured correctly for the selected camera view.
+- Tracking IDs are temporary and may change when a person is lost from tracking.
+- Browser video playback depends on supported media codecs.
+- Generated incidents require human review and do not independently establish theft or wrongdoing.
+
+## Privacy and Responsible Use
+
+- Use only authorised CCTV footage.
+- The system is designed for person detection and tracking, not facial recognition.
+- Evidence images and incident information are stored for authorised review.
+- The application is an academic prototype and is not intended to replace human security personnel.
+
+## Project Repository
+
+GitHub: https://github.com/sameevds23/RetailEye
+
+**RetailEye — Making CCTV monitoring more focused, organised and reviewable.**

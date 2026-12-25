@@ -26,7 +26,7 @@ def load_css():
     .metric-card,.panel {background:#fff;border:1px solid #E5E9E3;border-radius:10px;padding:18px 19px;box-shadow:0 2px 8px rgba(38,51,47,.025)}
     .metric-label {font-size:12px;color:#78827C}.metric-value {font-size:29px;font-weight:600;letter-spacing:-.05em;margin:5px 0 1px}.metric-foot {font-size:11px;color:#78827C}
     .panel-title {font-size:15px;font-weight:600;margin-bottom:14px}.muted {color:#78827C;font-size:13px}.mono {font:11px 'IBM Plex Mono',monospace;color:#78827C}
-    .status {display:inline-block;border-radius:20px;padding:4px 9px;font-size:11px;font-weight:600}.pending {background:#FBF1DD;color:#9A7028}.reviewed {background:#EAF1E9;color:#54785D}.dismissed {background:#F8E9E7;color:#A65450}
+    .status {display:inline-block;border-radius:20px;padding:4px 9px;font-size:11px;font-weight:600}.pending {background:#FBF1DD;color:#9A7028}.reviewed {background:#EAF1E9;color:#54785D}.dismissed {background:#EFF1EE;color:#65716A}
     .stButton>button {border-radius:7px;border:1px solid #E5E9E3;color:#26332F;background:white;font-weight:500;min-height:2.35rem}.stButton>button:hover {border-color:#789B82;color:#507459;background:#F5F8F4}
     div[data-testid="stMetric"] {background:#fff;border:1px solid #E5E9E3;border-radius:10px;padding:15px 18px}
     [data-testid="stMetricLabel"] {font-size:12px;color:#78827C} [data-testid="stMetricValue"] {font-size:28px}
@@ -47,11 +47,25 @@ if "settings" not in st.session_state:
     st.session_state.settings = {}
 if "zones" not in st.session_state:
     st.session_state.zones = []
+st.session_state.setdefault("main_navigation", "Dashboard")
+
+NAV_ICONS = {
+    "Dashboard": "dashboard",
+    "Monitor": "videocam",
+    "Incidents": "layers",
+    "Settings": "settings",
+}
 
 with st.sidebar:
     st.markdown('<div class="brand"><img src="data:image/png;base64,'+__import__('base64').b64encode((ROOT/"assets"/"logo.png").read_bytes()).decode()+'"><div><div class="brand-name">RetailEye</div><div class="brand-tag">RETAIL MONITORING</div></div></div>', unsafe_allow_html=True)
     st.markdown('<div class="eyebrow">Workspace</div>', unsafe_allow_html=True)
-    page = st.radio("Navigation", ["Dashboard", "Monitor", "Incidents", "Settings"], label_visibility="collapsed")
+    page = st.radio(
+        "Navigation",
+        list(NAV_ICONS),
+        format_func=lambda label: f":material/{NAV_ICONS[label]}: {label}",
+        key="main_navigation",
+        label_visibility="collapsed",
+    )
     st.markdown("<br><br>", unsafe_allow_html=True)
     st.markdown('<div class="panel" style="padding:13px"><div class="eyebrow">Development phase</div><b style="font-size:13px">Phase 2 · Recorded video</b><div class="muted" style="font-size:11px;margin-top:5px">Local person detection</div></div>', unsafe_allow_html=True)
     st.markdown('<div class="mono" style="padding:16px 2px">LOCAL PROTOTYPE · 0.1</div>', unsafe_allow_html=True)

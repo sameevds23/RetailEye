@@ -1,30 +1,38 @@
 
+
 @echo off
-title RetailEye - Launching
+title RetailEye - Startup
+
 cd /d "%~dp0"
 
-echo =====================================
-echo       RETAILEYE MONITORING SYSTEM
-echo =====================================
+echo.
+echo ========================================
+echo          RETAILEYE
+echo ========================================
 echo.
 echo Starting RetailEye...
+echo.
 
 if not exist ".venv\Scripts\python.exe" (
-    echo Python environment not found!
+    echo ERROR: Project Python environment not found.
+    echo Please check the .venv folder.
     pause
     exit /b 1
 )
 
-if not exist "app.py" (
-    echo app.py not found!
+netstat -ano | findstr ":8501" | findstr "LISTENING" >nul
+if not errorlevel 1 (
+    echo ERROR: Port 8501 is already in use.
+    echo Stop the existing RetailEye process first.
     pause
     exit /b 1
 )
 
-start "RetailEye Server" "%~dp0.venv\Scripts\python.exe" -m streamlit run "%~dp0app.py" --server.address 127.0.0.1 --server.port 8501 --server.headless true
+echo Opening http://localhost:8501
+echo.
 
-timeout /t 8 /nobreak >nul
+".venv\Scripts\python.exe" -m streamlit run app.py --server.port 8501
 
-start "" "http://localhost:8501"
-
-exit
+echo.
+echo RetailEye has stopped.
+pause

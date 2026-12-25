@@ -1,42 +1,120 @@
-import pandas as pd
 import streamlit as st
+
 from modules.supabase_repository import list_incidents
 from modules.ui import render_workspace_header
+from pages.incidents import _load_evidence, _video_time
+
+
+def _navigate_to_incidents(status: str | None = None, incident_id: str | None = None) -> None:
+    st.session_state["main_navigation"] = "Incidents"
+    st.session_state["gallery_event_filter"] = "All incidents"
+    st.session_state["gallery_status_filter"] = status or "All statuses"
+    st.session_state["gallery_search"] = incident_id or ""
+    st.session_state["gallery_page"] = 1
+
+
+def _evidence_thumb(item: dict, key: str) -> None:
+    path = item.get("evidence_path")
+    if path:
+        try:
+            image = _load_evidence(str(path))
+            st.image(image, width="stretch", alt=f"CCTV evidence for {item['event_type']} in {item['zone']}")
+            return
+        except Exception:
+            pass
+    st.markdown(
+        '<div style="height:125px;display:flex;align-items:center;justify-content:center;'
+        'border:1px solid #E5E9E3;border-radius:8px;background:#F7F7F2;color:#78827C">'
+        '<span>Evidence unavailable</span></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _incident_tile(item: dict, key: str) -> None:
+    with st.container(border=True):
+        _evidence_thumb(item, key)
+        event_class = "entry" if item["event_type"] == "ENTRY" else "stay"
+        st.markdown(
+            f'<span class="dashboard-event {event_class}">{item["event_type"]}</span> '
+            f'<span class="status {item["status"].lower()}">{item["status"]}</span>',
+            unsafe_allow_html=True,
+        )
+        st.markdown(f"**{item['zone']}**")
+        st.caption(f"{item['video']} · {_video_time(item.get('video_timestamp'))}")
+        if st.button("View incident →", key="open_" + key, width="stretch",
+                     on_click=_navigate_to_incidents, args=("All statuses", str(item["id"]))):
+            pass
 
 
 def render_dashboard():
     render_workspace_header("Dashboard")
     st.markdown('<div class="eyebrow">Overview · Supabase records</div>', unsafe_allow_html=True)
     st.title("Good morning. Here’s your overview.")
-    st.markdown('<p class="muted">A clear view of incidents generated from recorded footage.</p>', unsafe_allow_html=True)
+    st.markdown('<p class="muted">See recent activity, review attention and incident trends.</p>', unsafe_allow_html=True)
     try:
         data = list_incidents()
     except Exception as exc:
         st.error(f"Could not load incidents from Supabase ({type(exc).__name__}). Check server-side configuration and connectivity.")
-        data = []
-    counts = {s: sum(item.get("status") == s for item in data) for s in ("Pending", "Reviewed", "Dismissed")}
+        return
+
+    counts = {status: sum(row.get("status") == status for row in data)
+              for status in ("Pending", "Reviewed", "Dismissed")}
+    metrics = [
+        ("Total Incidents", len(data), "All stored incidents", None),
+        ("Pending", counts["Pending"], "Awaiting review", "Pending"),
+        ("Reviewed", counts["Reviewed"], "Reviewed incidents", "Reviewed"),
+        ("Dismissed", counts["Dismissed"], "Dismissed incidents", "Dismissed"),
+    ]
     cols = st.columns(4)
-    for col, (label, value, foot) in zip(cols, [("Total incidents", len(data), "Stored records"), ("Pending", counts["Pending"], "Awaiting review"), ("Reviewed", counts["Reviewed"], "Marked reviewed"), ("Dismissed", counts["Dismissed"], "Dismissed records")]):
+    for index, (col, (label, value, foot, target_status)) in enumerate(zip(cols, metrics)):
         with col:
-            st.markdown(f'<div class="metric-card"><div class="metric-label">{label}</div><div class="metric-value">{value:02}</div><div class="metric-foot">{foot}</div></div>', unsafe_allow_html=True)
+            with st.container(border=True):
+                st.markdown(f'<div class="metric-label">{label}</div><div class="metric-value">{value:02}</div><div class="metric-foot">{foot}</div>', unsafe_allow_html=True)
+                st.button("Open →", key=f"dashboard_metric_{index}", width="stretch",
+                          on_click=_navigate_to_incidents, args=(target_status, None))
+
+    pending = [row for row in data if row.get("status") == "Pending"][:3]
     st.markdown("<br>", unsafe_allow_html=True)
-    left, right = st.columns([1.55, 1])
-    with left:
-        st.markdown('<div class="panel-title">Recent incidents</div>', unsafe_allow_html=True)
-        if data:
-            df = pd.DataFrame(data[:5])[['id', 'event_type', 'zone', 'timestamp', 'status']].rename(columns={'id':'Incident','event_type':'Event','zone':'Zone','timestamp':'Timestamp','status':'Status'})
-            st.dataframe(df, hide_index=True, width="stretch", height=238, alt="Five most recent stored incidents")
-        else:
-            st.markdown('<div class="muted">No incidents have been stored yet.</div>', unsafe_allow_html=True)
-    with right:
+    title_col, action_col = st.columns([3, 1])
+    with title_col:
+        st.markdown(f'<div class="panel-title">Review Attention <span class="mono">· {counts["Pending"]} pending</span></div>', unsafe_allow_html=True)
+        st.markdown('<div class="muted">These incidents are waiting for a reviewer.</div>', unsafe_allow_html=True)
+    with action_col:
+        if counts["Pending"]:
+            st.button("View all pending →", key="view_all_pending", width="stretch",
+                      on_click=_navigate_to_incidents, args=("Pending", None))
+    if pending:
+        cols = st.columns(3)
+        for index, item in enumerate(pending):
+            with cols[index]:
+                _incident_tile(item, f"pending_{item['id']}")
+    else:
+        st.markdown('<div class="note">No incidents are waiting for review.</div>', unsafe_allow_html=True)
+
+    recent = data[:3]
+    st.markdown("<br>", unsafe_allow_html=True)
+    st.markdown('<div class="panel-title">Recent incidents</div>', unsafe_allow_html=True)
+    if recent:
+        cols = st.columns(3)
+        for index, item in enumerate(recent):
+            with cols[index]:
+                _incident_tile(item, f"recent_{item['id']}")
+    else:
+        st.markdown('<div class="alert-note">No incidents have been recorded yet. Process a recording in Monitor to get started.</div>', unsafe_allow_html=True)
+
+    entry_count = sum(row.get("event_type") == "ENTRY" for row in data)
+    stay_count = sum(row.get("event_type") == "STAY" for row in data)
+    total = len(data)
+    st.markdown("<br>", unsafe_allow_html=True)
+    with st.container(border=True):
         st.markdown('<div class="panel-title">Incident type breakdown</div>', unsafe_allow_html=True)
-        types = pd.Series([item.get("event_type") for item in data]).value_counts().reindex(["ENTRY", "STAY"], fill_value=0)
-        st.bar_chart(types, color="#789B82", height=180, alt="Stored ENTRY and STAY incident counts")
-        st.markdown(f'<div class="muted">ENTRY <b style="color:#26332F">{types.ENTRY}</b> &nbsp; · &nbsp; STAY <b style="color:#26332F">{types.STAY}</b></div>', unsafe_allow_html=True)
-    st.markdown("<br>", unsafe_allow_html=True)
-    a, b = st.columns([1.25, 1])
-    with a:
-        st.markdown('<div class="panel-title">Monitoring overview</div>', unsafe_allow_html=True)
-        st.markdown('<div class="note">● &nbsp;Ready for footage<br><span style="color:#78827C">Upload a recording in Monitor to process it locally.</span></div>', unsafe_allow_html=True)
-    with b:
-        st.markdown('<div class="panel-title">Recent activity</div><div class="muted">Incidents and review actions are stored in Supabase.</div>', unsafe_allow_html=True)
+        st.caption("Event counts and share of all stored incidents")
+        for label, count, color in (("ENTRY", entry_count, "#789B82"), ("STAY", stay_count, "#D5A34F")):
+            percentage = (count / total * 100) if total else 0
+            st.markdown(
+                f'<div style="display:flex;justify-content:space-between;align-items:center;margin:13px 0 5px">'
+                f'<b>{label}</b><span class="mono">{count} · {percentage:.1f}%</span></div>'
+                f'<div style="height:8px;border-radius:5px;background:#EAF1E9;overflow:hidden">'
+                f'<div style="height:100%;width:{percentage:.2f}%;background:{color};border-radius:5px"></div></div>',
+                unsafe_allow_html=True,
+            )

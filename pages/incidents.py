@@ -1,55 +1,140 @@
 import pandas as pd
 import streamlit as st
+
 from modules.supabase_repository import download_evidence, list_incidents, update_incident_status
 from modules.ui import render_workspace_header
+
+PAGE_SIZE = 9
+
+
+@st.cache_data(ttl=120, max_entries=256, show_spinner=False)
+def _load_evidence(path: str) -> bytes:
+    """Fetch private evidence server-side and briefly cache image bytes."""
+    return download_evidence(path)
+
+
+def _video_time(value) -> str:
+    try:
+        seconds = max(0, int(float(value or 0)))
+    except (TypeError, ValueError):
+        seconds = 0
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+def _event_badge(event_type: str) -> str:
+    if event_type == "ENTRY":
+        return '<span style="display:inline-block;padding:4px 9px;border-radius:16px;background:#F8E9E7;color:#A65450;font-size:11px;font-weight:700;letter-spacing:.04em">ENTRY</span>'
+    return '<span style="display:inline-block;padding:4px 9px;border-radius:16px;background:#FBF1DD;color:#9A7028;font-size:11px;font-weight:700;letter-spacing:.04em">STAY</span>'
+
+
+@st.dialog("Incident evidence", width="large")
+def _show_evidence(item: dict, image_bytes: bytes) -> None:
+    st.markdown(f"**{item['event_type']}** · {item['zone']}")
+    st.image(image_bytes, width="stretch", alt=f"CCTV evidence for {item['event_type']} in {item['zone']}")
+    st.caption(f"{item['video']} · video time {_video_time(item.get('video_timestamp'))}")
+    if st.button("Close evidence", key="close_evidence_dialog", width="content"):
+        st.rerun()
+
+
+def _render_card(item: dict) -> None:
+    incident_id = str(item["id"])
+    image_bytes = None
+    image_path = item.get("evidence_path")
+    image_error = False
+    if image_path:
+        try:
+            image_bytes = _load_evidence(str(image_path))
+        except Exception:
+            image_error = True
+
+    with st.container(border=True):
+        if image_bytes:
+            st.image(image_bytes, width="stretch", alt=f"CCTV evidence thumbnail for {item['event_type']} in {item['zone']}")
+        else:
+            message = "Evidence unavailable"
+            detail = "This incident has no stored evidence path." if not image_path else "The private evidence image could not be loaded."
+            st.markdown(
+                '<div style="height:180px;display:flex;flex-direction:column;align-items:center;justify-content:center;'
+                'border:1px solid #E5E9E3;border-radius:8px;background:#F7F7F2;color:#78827C">'
+                f'<strong style="color:#26332F">{message}</strong><span style="font-size:12px;margin-top:5px">{detail}</span></div>',
+                unsafe_allow_html=True,
+            )
+        st.markdown(_event_badge(item["event_type"]), unsafe_allow_html=True)
+        st.markdown(f"### {item['zone']}")
+        st.markdown(f"**{item['video']}**")
+        st.caption(f"Video time {_video_time(item.get('video_timestamp'))}")
+        if image_bytes:
+            if st.button("Inspect evidence", key="inspect_" + incident_id, width="stretch"):
+                _show_evidence(item, image_bytes)
+        elif image_error:
+            st.caption("Evidence could not be retrieved from private storage.")
+
+        status = item.get("status", "Pending")
+        st.markdown(f'<span class="status {status.lower()}">{status}</span>', unsafe_allow_html=True)
+        reviewed, dismissed = st.columns(2)
+        with reviewed:
+            if st.button("Mark Reviewed", key="review_" + incident_id, disabled=status == "Reviewed", width="stretch"):
+                try:
+                    update_incident_status(incident_id, "Reviewed")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Could not update status ({type(exc).__name__}).")
+        with dismissed:
+            if st.button("Dismiss", key="dismiss_" + incident_id, disabled=status == "Dismissed", width="stretch"):
+                try:
+                    update_incident_status(incident_id, "Dismissed")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Could not update status ({type(exc).__name__}).")
+        with st.expander("Incident details"):
+            st.markdown(f"**Incident ID:** `{incident_id}`")
+            st.markdown(f"**Tracking ID:** `{item.get('tracking_id', '—')}`")
+            st.markdown(f"**Recorded at:** {item.get('timestamp') or 'Unavailable'}")
+            st.markdown(f"**Evidence path:** `{image_path or 'Unavailable'}`")
 
 
 def render_incidents():
     render_workspace_header("Incidents")
-    st.markdown('<div class="eyebrow">Review queue · Supabase records</div>', unsafe_allow_html=True)
+    st.markdown('<div class="eyebrow">Evidence review · Supabase records</div>', unsafe_allow_html=True)
     st.title("Incidents")
-    st.markdown('<p class="muted">Review alerts generated from processed recordings.</p>', unsafe_allow_html=True)
+    st.markdown('<p class="muted">Review CCTV evidence, confirm the restricted zone and video time, then update the incident status.</p>', unsafe_allow_html=True)
     try:
         data = list_incidents()
     except Exception as exc:
         st.error(f"Could not load incidents from Supabase ({type(exc).__name__}).")
         return
+
     a, b, c = st.columns([1, 1, 2])
-    with a: event = st.selectbox("Event type", ["All events", "ENTRY", "STAY"])
-    with b: status = st.selectbox("Review status", ["All statuses", "Pending", "Reviewed", "Dismissed"])
-    with c: query = st.text_input("Search", placeholder="Incident ID, zone or video filename")
-    shown = [x for x in data if (event == "All events" or x["event_type"] == event) and (status == "All statuses" or x["status"] == status) and query.lower() in (x["id"] + str(x["zone"]) + str(x["video"])).lower()]
-    st.markdown(f'<div class="mono" style="margin:12px 0">{len(shown)} INCIDENTS</div>', unsafe_allow_html=True)
-    if data:
-        csv_rows = pd.DataFrame(data).drop(columns=["evidence_path"], errors="ignore").to_csv(index=False).encode("utf-8")
-        st.download_button("Export incidents as CSV", csv_rows, "retaileye_incidents.csv", "text/csv")
+    with a:
+        event = st.selectbox("Event type", ["All incidents", "ENTRY", "STAY"], key="gallery_event_filter")
+    with b:
+        status = st.selectbox("Review status", ["All statuses", "Pending", "Reviewed", "Dismissed"], key="gallery_status_filter")
+    with c:
+        query = st.text_input("Search incidents", placeholder="Zone, video filename or incident ID", key="gallery_search")
+
+    query_text = query.casefold().strip()
+    shown = [row for row in data
+             if (event == "All incidents" or row["event_type"] == event)
+             and (status == "All statuses" or row["status"] == status)
+             and query_text in " ".join((row["id"], str(row["zone"]), str(row["video"]))).casefold()]
+    csv_rows = pd.DataFrame(data).drop(columns=["evidence_path"], errors="ignore").to_csv(index=False).encode("utf-8") if data else b""
+    summary_left, summary_right = st.columns([3, 1])
+    with summary_left:
+        st.markdown(f'<div class="mono" style="margin:12px 0">{len(shown)} INCIDENTS · {len(data)} TOTAL</div>', unsafe_allow_html=True)
+    with summary_right:
+        if data:
+            st.download_button("Export CSV", csv_rows, "retaileye_incidents.csv", "text/csv", width="stretch")
     if not shown:
-        st.markdown('<div class="alert-note">No incidents match these filters.</div>', unsafe_allow_html=True)
+        message = "No incidents have been recorded yet." if not data else "No incidents match these filters."
+        st.markdown(f'<div class="alert-note">{message}</div>', unsafe_allow_html=True)
         return
-    for item in shown:
-        key = str(item["id"])
-        with st.container(border=True):
-            x, y, z = st.columns([3, 2, 1.45])
-            with x:
-                st.markdown(f"**{key}** &nbsp; `{item['event_type']}` &nbsp; · &nbsp; {item['zone']}<div class='muted'>{item['video']} &nbsp; · &nbsp; Tracking {item['tracking_id']} &nbsp; · &nbsp; {item['timestamp']} &nbsp; · &nbsp; video {float(item.get('video_timestamp') or 0):.2f}s</div>", unsafe_allow_html=True)
-            with y:
-                st.markdown(f'<span class="status {item["status"].lower()}">{item["status"]}</span>', unsafe_allow_html=True)
-            with z:
-                if st.button("Details", key="detail_" + key): st.session_state["detail"] = key
-                if item["status"] != "Reviewed" and st.button("Mark reviewed", key="review_" + key):
-                    try: update_incident_status(key, "Reviewed"); st.rerun()
-                    except Exception as exc: st.error(f"Status update failed ({type(exc).__name__}).")
-                if item["status"] != "Dismissed" and st.button("Dismiss", key="dismiss_" + key):
-                    try: update_incident_status(key, "Dismissed"); st.rerun()
-                    except Exception as exc: st.error(f"Status update failed ({type(exc).__name__}).")
-        if st.session_state.get("detail") == key:
-            with st.expander(f"Incident details · {key}", expanded=True):
-                if item.get("evidence_path"):
-                    try:
-                        st.image(download_evidence(item["evidence_path"]), caption="Private incident evidence", alt=f"Evidence frame for {item['event_type']} alert in {item['zone']}", width="stretch")
-                    except Exception as exc:
-                        st.warning(f"Evidence could not be loaded ({type(exc).__name__}).")
-                else:
-                    st.caption("No evidence path is available for this incident.")
-                st.json({k: v for k, v in item.items() if k != "evidence_path"})
-                if st.button("Close details", key="close_" + key): del st.session_state["detail"]; st.rerun()
+
+    page_count = (len(shown) + PAGE_SIZE - 1) // PAGE_SIZE
+    if st.session_state.get("gallery_page", 1) > page_count:
+        st.session_state["gallery_page"] = page_count
+    page = st.selectbox("Gallery page", range(1, page_count + 1), key="gallery_page", format_func=lambda value: f"Page {value} of {page_count}")
+    page_rows = shown[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
+    columns = st.columns(3, gap="medium")
+    for index, item in enumerate(page_rows):
+        with columns[index % 3]:
+            _render_card(item)

@@ -1,6 +1,16 @@
-import tempfile
 from pathlib import Path
 import streamlit as st
+from modules.local_video import (
+    clear_selected_video,
+    delete_video_file,
+    hash_uploaded_file,
+    load_settings,
+    make_video_metadata,
+    persist_uploaded_file,
+    resolve_video_path,
+    save_settings,
+    video_information,
+)
 from modules.supabase_repository import delete_zone, list_zones, save_incident, save_zone
 from modules.ui import render_workspace_header
 from modules.video_processor import process_video
@@ -10,26 +20,83 @@ def _size(n):
     return f"{n / 1024 / 1024:.1f} MB" if n else "0 MB"
 
 
+def _duration(seconds):
+    if seconds is None:
+        return "Unavailable"
+    total = max(0, int(seconds))
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def _remove_selected_video():
+    relative_path = st.session_state.get("video_path")
+    delete_video_file(relative_path)
+    settings = load_settings()
+    clear_selected_video(settings, relative_path)
+    save_settings(settings)
+    st.session_state["video_path"] = None
+    st.session_state["video_meta"] = None
+    st.session_state["video_hash"] = None
+    st.session_state["monitor_upload_version"] = st.session_state.get("monitor_upload_version", 0) + 1
+
+
 def render_monitor():
     render_workspace_header("Monitor")
     st.markdown('<div class="eyebrow">Recorded footage · Phase 2</div>', unsafe_allow_html=True)
     st.title("Monitor")
     st.markdown('<p class="muted">Process local footage and configure restricted areas.</p>', unsafe_allow_html=True)
-    st.session_state.setdefault("video_bytes", None)
     st.session_state.setdefault("video_meta", None)
+    st.session_state.setdefault("monitor_upload_version", 0)
     col, info = st.columns([1.7, 1], gap="large")
     with col:
         st.markdown('<div class="panel-title">CCTV footage</div>', unsafe_allow_html=True)
-        up = st.file_uploader("Upload a recording", type=["mp4", "avi", "mov"], help="MP4, AVI or MOV · processed locally")
-        if up is not None and (st.session_state.video_meta is None or st.session_state.video_meta["name"] != up.name or st.session_state.video_meta["size"] != up.size):
-            st.session_state.video_bytes = up.getvalue()
-            st.session_state.video_meta = {"name": up.name, "size": up.size, "type": up.type}
-        meta = st.session_state.video_meta
-        if meta and st.session_state.video_bytes:
-            st.video(st.session_state.video_bytes, format=meta["type"] or None, alt="Selected recorded CCTV footage")
+        upload_key = f"monitor_video_upload_{st.session_state['monitor_upload_version']}"
+        up = st.file_uploader("Upload a recording", type=["mp4", "avi", "mov"], help="MP4, AVI or MOV · processed locally", key=upload_key)
+        if up is not None:
+            try:
+                uploaded_hash = hash_uploaded_file(up)
+                current_relative_path = st.session_state.get("video_path")
+                current_file = resolve_video_path(current_relative_path)
+                current_hash = st.session_state.get("video_hash")
+                if current_file is not None and current_file.is_file() and current_hash == uploaded_hash:
+                    pass
+                else:
+                    old_relative_path = current_relative_path
+                    relative_path, uploaded_hash = persist_uploaded_file(up)
+                    settings = load_settings()
+                    if old_relative_path and old_relative_path != relative_path and not settings.get("keep_uploads", False):
+                        delete_video_file(old_relative_path)
+                    st.session_state["video_path"] = relative_path
+                    st.session_state["video_hash"] = uploaded_hash
+                    st.session_state["video_meta"] = make_video_metadata(relative_path, up.name)
+                    settings["selected_video_path"] = relative_path
+                    settings["selected_video_name"] = up.name
+                    save_settings(settings)
+            except Exception as exc:
+                st.error(f"Could not save the selected recording locally ({type(exc).__name__}).")
+
+        meta = st.session_state.get("video_meta")
+        relative_path = st.session_state.get("video_path")
+        video_path = resolve_video_path(relative_path)
+        if meta and (video_path is None or not video_path.is_file()):
+            missing_name = meta.get("name", "The selected recording")
+            settings = load_settings()
+            clear_selected_video(settings, relative_path)
+            save_settings(settings)
+            st.session_state["video_path"] = None
+            st.session_state["video_meta"] = None
+            st.session_state["video_hash"] = None
+            meta = None
+            st.warning(f"The previously selected video '{missing_name}' is no longer available. Upload a recording to continue.")
+        notice = st.session_state.pop("missing_video_notice", None)
+        if notice:
+            st.warning(f"The previously selected video '{notice}' could not be restored because its local file is missing.")
+
+        if meta and video_path:
+            video_info = video_information(video_path)
+            st.video(str(video_path), format=meta["type"] or None, alt="Selected recorded CCTV footage")
             st.markdown(f'<div class="muted"><b style="color:#26332F">{meta["name"]}</b> &nbsp; · &nbsp; {_size(meta["size"])}</div>', unsafe_allow_html=True)
-            if st.button("Remove current upload", key="remove_upload"):
-                st.session_state.video_bytes = None; st.session_state.video_meta = None; st.rerun()
+            if st.button("Remove current upload", key="remove_upload", on_click=_remove_selected_video):
+                pass
         else:
             st.markdown('<div class="alert-note">Choose an MP4, AVI or MOV file to preview it here.</div>', unsafe_allow_html=True)
     with info:
@@ -38,14 +105,18 @@ def render_monitor():
         st.markdown("<br>", unsafe_allow_html=True)
         st.markdown('<div class="panel-title">Video information</div>', unsafe_allow_html=True)
         if meta:
-            st.markdown(f'<div class="muted">Filename<br><b style="color:#26332F">{meta["name"]}</b><br><br>File size<br><b style="color:#26332F">{_size(meta["size"])}</b></div>', unsafe_allow_html=True)
+            resolution = "Unavailable"
+            if video_info and video_info.get("width") and video_info.get("height"):
+                resolution = f'{video_info["width"]} × {video_info["height"]}'
+            fps_text = f'{video_info["fps"]:.2f} FPS' if video_info and video_info.get("fps") else "Unavailable"
+            st.markdown(f'<div class="muted">Filename<br><b style="color:#26332F">{meta["name"]}</b><br><br>File size<br><b style="color:#26332F">{_size(meta["size"])}</b><br><br>Duration<br><b style="color:#26332F">{_duration(video_info.get("duration") if video_info else None)}</b><br><br>Resolution<br><b style="color:#26332F">{resolution}</b><br><br>Frame rate<br><b style="color:#26332F">{fps_text}</b></div>', unsafe_allow_html=True)
         else: st.markdown('<div class="muted">No recording selected.</div>', unsafe_allow_html=True)
     st.markdown("<br>", unsafe_allow_html=True)
     left, right = st.columns([1.2, 1])
     with left:
         st.markdown('<div class="panel-title">Processing controls</div>', unsafe_allow_html=True)
         linger = st.selectbox("Lingering threshold · time before a STAY alert", [5, 10, 15, 20, 30], index=2, format_func=lambda x: f"{x} seconds", key="monitor_linger")
-        if st.button("Start processing", disabled=not bool(meta and st.session_state.video_bytes), width="stretch"):
+        if st.button("Start processing", disabled=not bool(meta and video_path and video_path.is_file()), width="stretch"):
             try:
                 zones = list_zones(video_name=meta["name"])
                 if not zones:
@@ -58,13 +129,7 @@ def render_monitor():
                     def on_progress(done, total, seconds):
                         if total: progress_bar.progress(min(1.0, done / total), text=f"Processed {done:,} of {total:,} frames · video time {seconds:.1f}s")
                         status.info("Person detection and tracking are running on the video timeline.")
-                    with tempfile.NamedTemporaryFile(suffix=Path(meta["name"]).suffix.lower(), delete=False) as temp:
-                        temp.write(st.session_state.video_bytes)
-                        temp_path = temp.name
-                    try:
-                        result = process_video(temp_path, zones, linger, save_event, on_progress)
-                    finally:
-                        Path(temp_path).unlink(missing_ok=True)
+                    result = process_video(video_path, zones, linger, save_event, on_progress)
                     progress_bar.progress(1.0, text=f"Finished · {result.frame_count:,} frames · {result.duration_seconds:.1f}s of video")
                     st.success(f"Processing complete. {len(result.incidents)} incident(s) saved with evidence.")
                     st.session_state["last_processing"] = {"frames": result.frame_count, "duration": result.duration_seconds, "incidents": len(result.incidents), "tracks": result.unique_tracks}

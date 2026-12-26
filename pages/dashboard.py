@@ -1,15 +1,17 @@
 import streamlit as st
 
-from modules.supabase_repository import list_incidents
+from modules.supabase_repository import group_incidents_by_video, list_incidents
 from modules.ui import render_workspace_header
 from pages.incidents import _load_evidence, _video_time
 
 
-def _navigate_to_incidents(status: str | None = None, incident_id: str | None = None) -> None:
+def _navigate_to_incidents(status: str | None = None, incident_id: str | None = None,
+                           video_name: str = "All Videos") -> None:
     st.session_state["main_navigation"] = "Incidents"
     st.session_state["gallery_event_filter"] = "All incidents"
     st.session_state["gallery_status_filter"] = status or "All statuses"
     st.session_state["gallery_search"] = incident_id or ""
+    st.session_state["gallery_video_filter"] = video_name
     st.session_state["gallery_page"] = 1
 
 
@@ -118,3 +120,24 @@ def render_dashboard():
                 f'<div style="height:100%;width:{percentage:.2f}%;background:{color};border-radius:5px"></div></div>',
                 unsafe_allow_html=True,
             )
+
+    by_video = group_incidents_by_video(data)
+    st.markdown("<br>", unsafe_allow_html=True)
+    st.markdown('<div class="panel-title">Incidents by Video</div>', unsafe_allow_html=True)
+    if by_video:
+        for index, summary in enumerate(by_video):
+            video_col, counts_col, action_col = st.columns([2.2, 2.8, 1])
+            with video_col:
+                st.markdown(f"**{summary['video_name']}**")
+            with counts_col:
+                st.caption(
+                    f"{summary['total']} total · {summary['entry']} ENTRY · "
+                    f"{summary['stay']} STAY · {summary['pending']} pending"
+                )
+            with action_col:
+                st.button(
+                    "View incidents →", key=f"dashboard_video_{index}", width="stretch",
+                    on_click=_navigate_to_incidents, args=(None, None, summary["video_name"]),
+                )
+    else:
+        st.markdown('<div class="alert-note">No video groups are available yet.</div>', unsafe_allow_html=True)

@@ -1,5 +1,6 @@
 from pathlib import Path
 import streamlit as st
+from modules.local_video import initialize_video_session
 from pages.dashboard import render_dashboard
 from pages.monitor import render_monitor
 from pages.incidents import render_incidents
@@ -48,6 +49,7 @@ if "settings" not in st.session_state:
 if "zones" not in st.session_state:
     st.session_state.zones = []
 st.session_state.setdefault("main_navigation", "Dashboard")
+initialize_video_session(st.session_state)
 
 NAV_ICONS = {
     "Dashboard": "dashboard",

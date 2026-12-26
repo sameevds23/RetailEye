@@ -27,6 +27,15 @@ def _event_badge(event_type: str) -> str:
     return '<span style="display:inline-block;padding:4px 9px;border-radius:16px;background:#FBF1DD;color:#9A7028;font-size:11px;font-weight:700;letter-spacing:.04em">STAY</span>'
 
 
+def _filter_incidents(data: list[dict], event: str, status: str, video: str, query: str) -> list[dict]:
+    query_text = query.casefold().strip()
+    return [row for row in data
+            if (event == "All incidents" or row["event_type"] == event)
+            and (status == "All statuses" or row["status"] == status)
+            and (video == "All Videos" or (row.get("video_name") or row.get("video") or "Unknown video") == video)
+            and query_text in " ".join((row["id"], str(row["zone"]), str(row["video"]))).casefold()]
+
+
 @st.dialog("Incident evidence", width="large")
 def _show_evidence(item: dict, image_bytes: bytes) -> None:
     st.markdown(f"**{item['event_type']}** · {item['zone']}")
@@ -104,19 +113,22 @@ def render_incidents():
         st.error(f"Could not load incidents from Supabase ({type(exc).__name__}).")
         return
 
-    a, b, c = st.columns([1, 1, 2])
+    video_names = sorted({str(row.get("video_name") or row.get("video") or "Unknown video") for row in data}, key=str.casefold)
+    video_options = ["All Videos", *video_names]
+    selected_video = st.session_state.get("gallery_video_filter", "All Videos")
+    if selected_video not in video_options:
+        st.session_state["gallery_video_filter"] = "All Videos"
+    a, b, c, d = st.columns([1, 1, 1.5, 2])
     with a:
         event = st.selectbox("Event type", ["All incidents", "ENTRY", "STAY"], key="gallery_event_filter")
     with b:
         status = st.selectbox("Review status", ["All statuses", "Pending", "Reviewed", "Dismissed"], key="gallery_status_filter")
     with c:
+        video = st.selectbox("Video", video_options, key="gallery_video_filter")
+    with d:
         query = st.text_input("Search incidents", placeholder="Zone, video filename or incident ID", key="gallery_search")
 
-    query_text = query.casefold().strip()
-    shown = [row for row in data
-             if (event == "All incidents" or row["event_type"] == event)
-             and (status == "All statuses" or row["status"] == status)
-             and query_text in " ".join((row["id"], str(row["zone"]), str(row["video"]))).casefold()]
+    shown = _filter_incidents(data, event, status, video, query)
     csv_rows = pd.DataFrame(data).drop(columns=["evidence_path"], errors="ignore").to_csv(index=False).encode("utf-8") if data else b""
     summary_left, summary_right = st.columns([3, 1])
     with summary_left:

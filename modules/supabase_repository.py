@@ -36,7 +36,7 @@ def list_incidents() -> list[dict[str, Any]]:
 
 def _normalize_incident(row: dict[str, Any]) -> dict[str, Any]:
     review_status = row.get("review_status", row.get("status", "Pending"))
-    video_name = row.get("video_name", row.get("video_filename", row.get("video", "Recorded footage")))
+    video_name = row.get("video_name") or row.get("video_filename") or row.get("video") or "Unknown video"
     return {
         **row,
         "id": str(row.get("id", "")),
@@ -51,6 +51,29 @@ def _normalize_incident(row: dict[str, Any]) -> dict[str, Any]:
         "status": review_status,
         "evidence_path": row.get("evidence_path"),
     }
+
+
+def group_incidents_by_video(incidents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Summarize normalized incident rows without changing their source records."""
+    grouped: dict[str, dict[str, Any]] = {}
+    for incident in incidents:
+        video_name = incident.get("video_name") or incident.get("video") or "Unknown video"
+        summary = grouped.setdefault(video_name, {
+            "video_name": video_name,
+            "total": 0,
+            "entry": 0,
+            "stay": 0,
+            "pending": 0,
+        })
+        summary["total"] += 1
+        event_type = str(incident.get("event_type", "")).upper()
+        if event_type == "ENTRY":
+            summary["entry"] += 1
+        elif event_type == "STAY":
+            summary["stay"] += 1
+        if incident.get("review_status", incident.get("status")) == "Pending":
+            summary["pending"] += 1
+    return sorted(grouped.values(), key=lambda item: item["video_name"].casefold())
 
 
 def _normalize_zone(row: dict[str, Any]) -> dict[str, Any]:

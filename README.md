@@ -124,7 +124,40 @@ Each teammate must obtain authorised access to the project credentials. Never up
 
 The required Supabase tables and storage bucket must be configured before running the application.
 
-### Step 5: Start RetailEye
+### Step 5: Configure authentication
+
+RetailEye reads role credentials and its session-signing key from Streamlit Secrets. Do not add real credentials to GitHub. For local development, create `.streamlit/secrets.toml` (this file is ignored by Git) with this structure:
+
+```toml
+[supabase]
+url = "YOUR_SUPABASE_URL"
+secret_key = "YOUR_SERVER_SIDE_SUPABASE_SECRET_KEY"
+
+[auth]
+session_signing_key = "PASTE_A_RANDOM_64_CHARACTER_HEX_VALUE_HERE"
+
+[auth.users.viewer]
+role = "Viewer"
+salt = "PASTE_A_32_CHARACTER_HEX_SALT_HERE"
+iterations = 600000
+password_hash = "PASTE_THE_GENERATED_PBKDF2_SHA256_HASH_HERE"
+
+[auth.users.developer]
+role = "Developer"
+salt = "PASTE_A_DIFFERENT_32_CHARACTER_HEX_SALT_HERE"
+iterations = 600000
+password_hash = "PASTE_THE_GENERATED_PBKDF2_SHA256_HASH_HERE"
+```
+
+Generate a signing key with `python -c "import secrets; print(secrets.token_hex(32))"`. Generate each password record separately with `python -c "from getpass import getpass; from modules.auth import make_password_record; print(make_password_record(getpass()))"`. Copy the returned `salt`, `iterations`, and `password_hash` into the matching role section. The password itself is never written to the file.
+
+For Streamlit Community Cloud, add the same TOML sections in the existing app's **Manage app → Settings → Secrets**. The app reads Supabase credentials only in server-side Python code. The Viewer receives read-only page and action access; the Developer receives the full navigation and review controls.
+
+### Step 6: Apply the video-run migration
+
+Run [`supabase/migrations/20261226_video_processing_runs.sql`](supabase/migrations/20261226_video_processing_runs.sql) once in the existing Supabase project's SQL Editor before deploying this version. It creates run metadata and a nullable incident run reference; existing incident rows remain intact and keep a NULL run reference. It adds no public policies. This is required to distinguish repeated uploads with the same filename and to record successful runs that produce zero incidents.
+
+### Step 7: Start RetailEye
 
 After completing the initial setup, double-click:
 
@@ -144,6 +177,10 @@ The application will open in your browser at:
 
 To stop the application, use `STOP.bat` or stop the running Streamlit process.
 
+## Existing deployment update
+
+Keep the current Streamlit Community Cloud app attached to `sameevds23/RetailEye`, its existing branch, and `app.py`. After the new Streamlit Secrets and the SQL migration are configured, push the reviewed changes to the existing branch. Community Cloud watches the connected GitHub repository and redeploys pushed changes. Do not create another app or repository. Open the existing app's **Manage app → Logs** if a deployment or video-processing error remains.
+
 ## Project Structure
 
 ```text
@@ -161,6 +198,7 @@ RetailEye/
 ├── modules/
 │   ├── video_processor.py
 │   ├── zone_rules.py
+│   ├── auth.py
 │   └── supabase_repository.py
 │
 ├── pages/
@@ -171,6 +209,7 @@ RetailEye/
 │
 ├── assets/
 ├── config/
+├── supabase/migrations/
 ├── uploads/
 ├── evidence/
 └── tests/
@@ -207,7 +246,7 @@ Run the project tests using:
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-The project includes tests for restricted-zone logic, incident status handling and video validation.
+The project includes tests for restricted-zone logic, authentication, incident status handling, video-run records, local video persistence and video validation.
 
 ## Limitations
 

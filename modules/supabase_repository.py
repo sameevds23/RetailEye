@@ -10,6 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 from dotenv import load_dotenv
+import streamlit as st
 from supabase import ClientOptions, create_client
 
 logger = logging.getLogger(__name__)
@@ -17,9 +18,13 @@ logger = logging.getLogger(__name__)
 
 def get_client():
     load_dotenv(dotenv_path=Path(__file__).resolve().parents[1] / ".env")
-    url = os.getenv("SUPABASE_URL")
+    try:
+        secrets_config = st.secrets.get("supabase", {})
+    except Exception:
+        secrets_config = {}
+    url = os.getenv("SUPABASE_URL") or secrets_config.get("url")
     # The service role secret stays exclusively in this Python server module.
-    key = os.getenv("SUPABASE_SECRET_KEY") or os.getenv("SUPABASE_KEY")
+    key = os.getenv("SUPABASE_SECRET_KEY") or secrets_config.get("secret_key") or os.getenv("SUPABASE_KEY")
     if not url or not key:
         raise RuntimeError("Supabase configuration is missing SUPABASE_URL or a server-side key.")
     return create_client(url, key, options=ClientOptions(
@@ -76,6 +81,37 @@ def group_incidents_by_video(incidents: list[dict[str, Any]]) -> list[dict[str, 
     return sorted(grouped.values(), key=lambda item: item["video_name"].casefold())
 
 
+def start_video_run(video_name: str) -> dict[str, Any]:
+    if not video_name.strip():
+        raise ValueError("A source video filename is required.")
+    result = get_client().table("video_processing_runs").insert({
+        "video_name": video_name,
+        "status": "processing",
+    }).execute()
+    if not result.data:
+        raise RuntimeError("Supabase did not return the new video processing run.")
+    return result.data[0]
+
+
+def finish_video_run(run_id: str, *, entry_count: int, stay_count: int,
+                     status: str = "completed") -> None:
+    if status not in {"completed", "failed"}:
+        raise ValueError("Unsupported video run status.")
+    get_client().table("video_processing_runs").update({
+        "completed_at": datetime.now(timezone.utc).isoformat(),
+        "status": status,
+        "total_incidents": entry_count + stay_count,
+        "entry_count": entry_count,
+        "stay_count": stay_count,
+    }).eq("id", run_id).execute()
+
+
+def list_video_runs() -> list[dict[str, Any]]:
+    return get_client().table("video_processing_runs").select(
+        "id,video_name,started_at,completed_at,status,total_incidents,entry_count,stay_count"
+    ).order("started_at", desc=True).execute().data or []
+
+
 def _normalize_zone(row: dict[str, Any]) -> dict[str, Any]:
     x_min, y_min = float(row.get("x_min", row.get("x", 0))), float(row.get("y_min", row.get("y", 0)))
     x_max = float(row.get("x_max", x_min + float(row.get("width", 1))))
@@ -120,7 +156,8 @@ def update_incident_status(incident_id: str, status: str) -> None:
     get_client().table("incidents").update({"review_status": status, "reviewed_at": reviewed_at}).eq("id", incident_id).execute()
 
 
-def save_incident(event: dict[str, Any], *, video_name: str, evidence_jpeg: bytes) -> dict[str, Any]:
+def save_incident(event: dict[str, Any], *, video_name: str, evidence_jpeg: bytes,
+                  processing_run_id: str | None = None) -> dict[str, Any]:
     client = get_client()
     evidence_path = f"incidents/{uuid4().hex}.jpg"
     uploaded = False
@@ -135,6 +172,8 @@ def save_incident(event: dict[str, Any], *, video_name: str, evidence_jpeg: byte
         "review_status": "Pending",
         "reviewed_at": None,
     }
+    if processing_run_id is not None:
+        payload["processing_run_id"] = processing_run_id
     try:
         client.storage.from_("evidence").upload(evidence_path, evidence_jpeg, {"content-type": "image/jpeg", "upsert": "false"})
         uploaded = True

@@ -1,7 +1,8 @@
 import pandas as pd
 import streamlit as st
 
-from modules.supabase_repository import download_evidence, list_incidents, update_incident_status
+from modules.auth import current_role, is_developer
+from modules.supabase_repository import download_evidence, list_incidents, list_video_runs, update_incident_status
 from modules.ui import render_workspace_header
 
 PAGE_SIZE = 9
@@ -29,10 +30,19 @@ def _event_badge(event_type: str) -> str:
 
 def _filter_incidents(data: list[dict], event: str, status: str, video: str, query: str) -> list[dict]:
     query_text = query.casefold().strip()
+    def matches_video(row: dict) -> bool:
+        if video in {"all", "All Videos"}:
+            return True
+        if video.startswith("run:"):
+            return str(row.get("processing_run_id") or "") == video[4:]
+        if video.startswith("name:"):
+            return not row.get("processing_run_id") and (row.get("video_name") or row.get("video") or "Unknown video") == video[5:]
+        # Keep compatibility with callers using the earlier filename-only filter.
+        return (row.get("video_name") or row.get("video") or "Unknown video") == video
     return [row for row in data
             if (event == "All incidents" or row["event_type"] == event)
             and (status == "All statuses" or row["status"] == status)
-            and (video == "All Videos" or (row.get("video_name") or row.get("video") or "Unknown video") == video)
+            and matches_video(row)
             and query_text in " ".join((row["id"], str(row["zone"]), str(row["video"]))).casefold()]
 
 
@@ -80,21 +90,22 @@ def _render_card(item: dict) -> None:
 
         status = item.get("status", "Pending")
         st.markdown(f'<span class="status {status.lower()}">{status}</span>', unsafe_allow_html=True)
-        reviewed, dismissed = st.columns(2)
-        with reviewed:
-            if st.button("Mark Reviewed", key="review_" + incident_id, disabled=status == "Reviewed", width="stretch"):
-                try:
-                    update_incident_status(incident_id, "Reviewed")
-                    st.rerun()
-                except Exception as exc:
-                    st.error(f"Could not update status ({type(exc).__name__}).")
-        with dismissed:
-            if st.button("Dismiss", key="dismiss_" + incident_id, disabled=status == "Dismissed", width="stretch"):
-                try:
-                    update_incident_status(incident_id, "Dismissed")
-                    st.rerun()
-                except Exception as exc:
-                    st.error(f"Could not update status ({type(exc).__name__}).")
+        if is_developer():
+            reviewed, dismissed = st.columns(2)
+            with reviewed:
+                if st.button("Mark Reviewed", key="review_" + incident_id, disabled=status == "Reviewed", width="stretch"):
+                    try:
+                        update_incident_status(incident_id, "Reviewed")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Could not update status ({type(exc).__name__}).")
+            with dismissed:
+                if st.button("Dismiss", key="dismiss_" + incident_id, disabled=status == "Dismissed", width="stretch"):
+                    try:
+                        update_incident_status(incident_id, "Dismissed")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Could not update status ({type(exc).__name__}).")
         with st.expander("Incident details"):
             st.markdown(f"**Incident ID:** `{incident_id}`")
             st.markdown(f"**Tracking ID:** `{item.get('tracking_id', '—')}`")
@@ -103,28 +114,50 @@ def _render_card(item: dict) -> None:
 
 
 def render_incidents():
+    role = current_role()
+    if role not in {"Viewer", "Developer"}:
+        st.error("Please sign in to view Incidents.")
+        return
     render_workspace_header("Incidents")
-    st.markdown('<div class="eyebrow">Evidence review · Supabase records</div>', unsafe_allow_html=True)
     st.title("Incidents")
-    st.markdown('<p class="muted">Review CCTV evidence, confirm the restricted zone and video time, then update the incident status.</p>', unsafe_allow_html=True)
+    description = "Review CCTV evidence, incident details and recorded video times."
+    if role == "Developer":
+        description += " Update each incident’s review status when appropriate."
+    st.markdown(f'<p class="muted">{description}</p>', unsafe_allow_html=True)
     try:
         data = list_incidents()
     except Exception as exc:
         st.error(f"Could not load incidents from Supabase ({type(exc).__name__}).")
         return
 
-    video_names = sorted({str(row.get("video_name") or row.get("video") or "Unknown video") for row in data}, key=str.casefold)
-    video_options = ["All Videos", *video_names]
-    selected_video = st.session_state.get("gallery_video_filter", "All Videos")
+    try:
+        runs = list_video_runs()
+    except Exception:
+        runs = []
+        st.info("Processing-run filters will be available after the approved database migration is applied.")
+    video_labels = {"all": "All Videos"}
+    for run in runs:
+        run_id = str(run.get("id", ""))
+        if run_id:
+            timestamp = str(run.get("started_at") or "Processing time unavailable")
+            video_labels[f"run:{run_id}"] = f"{run.get('video_name') or 'Unknown video'} · {timestamp}"
+    legacy_names = sorted({
+        str(row.get("video_name") or row.get("video") or "Unknown video")
+        for row in data if not row.get("processing_run_id")
+    }, key=str.casefold)
+    for name in legacy_names:
+        video_labels[f"name:{name}"] = f"{name} · Existing records"
+    video_options = list(video_labels)
+    selected_video = st.session_state.get("gallery_video_filter", "all")
     if selected_video not in video_options:
-        st.session_state["gallery_video_filter"] = "All Videos"
+        st.session_state["gallery_video_filter"] = "all"
     a, b, c, d = st.columns([1, 1, 1.5, 2])
     with a:
         event = st.selectbox("Event type", ["All incidents", "ENTRY", "STAY"], key="gallery_event_filter")
     with b:
         status = st.selectbox("Review status", ["All statuses", "Pending", "Reviewed", "Dismissed"], key="gallery_status_filter")
     with c:
-        video = st.selectbox("Video", video_options, key="gallery_video_filter")
+        video = st.selectbox("Video", video_options, key="gallery_video_filter", format_func=lambda value: video_labels[value])
     with d:
         query = st.text_input("Search incidents", placeholder="Zone, video filename or incident ID", key="gallery_search")
 

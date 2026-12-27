@@ -1,5 +1,6 @@
 from pathlib import Path
 import streamlit as st
+from modules.auth import current_role, logout, render_login
 from modules.local_video import initialize_video_session
 from pages.dashboard import render_dashboard
 from pages.monitor import render_monitor
@@ -8,6 +9,11 @@ from pages.settings import render_settings
 
 ROOT = Path(__file__).parent
 st.set_page_config(page_title="RetailEye | Retail monitoring", page_icon="◉", layout="wide", initial_sidebar_state="expanded")
+
+
+def _logout_and_reset_navigation():
+    logout()
+    st.session_state["main_navigation"] = "Dashboard"
 
 def load_css():
     st.markdown("""<style>
@@ -44,14 +50,20 @@ def load_css():
     </style>""", unsafe_allow_html=True)
 
 load_css()
+role = current_role()
+if role is None:
+    render_login()
+    st.stop()
+
 if "settings" not in st.session_state:
     st.session_state.settings = {}
 if "zones" not in st.session_state:
     st.session_state.zones = []
 st.session_state.setdefault("main_navigation", "Dashboard")
-initialize_video_session(st.session_state)
+if role == "Developer":
+    initialize_video_session(st.session_state)
 
-NAV_ICONS = {
+ALL_NAV_ICONS = {
     "Dashboard": "dashboard",
     "Monitor": "videocam",
     "Incidents": "layers",
@@ -61,15 +73,17 @@ NAV_ICONS = {
 with st.sidebar:
     st.markdown('<div class="brand"><img src="data:image/png;base64,'+__import__('base64').b64encode((ROOT/"assets"/"logo.png").read_bytes()).decode()+'"><div><div class="brand-name">RetailEye</div><div class="brand-tag">RETAIL MONITORING</div></div></div>', unsafe_allow_html=True)
     st.markdown('<div class="eyebrow">Workspace</div>', unsafe_allow_html=True)
+    allowed_pages = ["Dashboard", "Incidents"] if role == "Viewer" else list(ALL_NAV_ICONS)
+    if st.session_state.get("main_navigation") not in allowed_pages:
+        st.session_state["main_navigation"] = "Dashboard"
     page = st.radio(
         "Navigation",
-        list(NAV_ICONS),
-        format_func=lambda label: f":material/{NAV_ICONS[label]}: {label}",
+        allowed_pages,
+        format_func=lambda label: f":material/{ALL_NAV_ICONS[label]}: {label}",
         key="main_navigation",
         label_visibility="collapsed",
     )
-    st.markdown("<br><br>", unsafe_allow_html=True)
-    st.markdown('<div class="panel" style="padding:13px"><div class="eyebrow">Development phase</div><b style="font-size:13px">Phase 2 · Recorded video</b><div class="muted" style="font-size:11px;margin-top:5px">Local person detection</div></div>', unsafe_allow_html=True)
-    st.markdown('<div class="mono" style="padding:16px 2px">LOCAL PROTOTYPE · 0.1</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="mono" style="padding:12px 2px 8px">SIGNED IN · {role.upper()}</div>', unsafe_allow_html=True)
+    st.button("Logout", key="logout", width="stretch", on_click=_logout_and_reset_navigation)
 
 {"Dashboard": render_dashboard, "Monitor": render_monitor, "Incidents": render_incidents, "Settings": render_settings}[page]()

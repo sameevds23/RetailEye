@@ -1,5 +1,7 @@
 from pathlib import Path
+import logging
 import streamlit as st
+from modules.auth import is_developer
 from modules.local_video import (
     clear_selected_video,
     delete_video_file,
@@ -11,9 +13,18 @@ from modules.local_video import (
     save_settings,
     video_information,
 )
-from modules.supabase_repository import delete_zone, list_zones, save_incident, save_zone
+from modules.supabase_repository import (
+    delete_zone,
+    finish_video_run,
+    list_zones,
+    save_incident,
+    save_zone,
+    start_video_run,
+)
 from modules.ui import render_workspace_header
 from modules.video_processor import process_video
+
+logger = logging.getLogger(__name__)
 
 
 def _size(n):
@@ -40,8 +51,10 @@ def _remove_selected_video():
 
 
 def render_monitor():
+    if not is_developer():
+        st.error("Developer access is required to open Monitor.")
+        return
     render_workspace_header("Monitor")
-    st.markdown('<div class="eyebrow">Recorded footage · Phase 2</div>', unsafe_allow_html=True)
     st.title("Monitor")
     st.markdown('<p class="muted">Process local footage and configure restricted areas.</p>', unsafe_allow_html=True)
     st.session_state.setdefault("video_meta", None)
@@ -117,24 +130,70 @@ def render_monitor():
         st.markdown('<div class="panel-title">Processing controls</div>', unsafe_allow_html=True)
         linger = st.selectbox("Lingering threshold · time before a STAY alert", [5, 10, 15, 20, 30], index=2, format_func=lambda x: f"{x} seconds", key="monitor_linger")
         if st.button("Start processing", disabled=not bool(meta and video_path and video_path.is_file()), width="stretch"):
+            run = None
+            saved_event_counts = {"ENTRY": 0, "STAY": 0}
+            failure_stage = ["load restricted zones"]
             try:
                 zones = list_zones(video_name=meta["name"])
                 if not zones:
                     st.warning("Add and save at least one restricted zone before processing.")
                 else:
+                    failure_stage[0] = "create processing run"
+                    run = start_video_run(meta["name"])
                     progress_bar = st.progress(0, text="Starting CPU video processing…")
                     status = st.empty()
                     def save_event(event, jpeg):
-                        return save_incident(event, video_name=meta["name"], evidence_jpeg=jpeg)
+                        failure_stage[0] = "save incident evidence and record"
+                        saved = save_incident(
+                            event,
+                            video_name=meta["name"],
+                            evidence_jpeg=jpeg,
+                            processing_run_id=str(run["id"]),
+                        )
+                        event_type = str(saved.get("event_type", event.get("event_type", ""))).upper()
+                        if event_type in saved_event_counts:
+                            saved_event_counts[event_type] += 1
+                        failure_stage[0] = "OpenCV decode and YOLO11n/ByteTrack processing"
+                        return saved
                     def on_progress(done, total, seconds):
                         if total: progress_bar.progress(min(1.0, done / total), text=f"Processed {done:,} of {total:,} frames · video time {seconds:.1f}s")
                         status.info("Person detection and tracking are running on the video timeline.")
+                    failure_stage[0] = "OpenCV decode and YOLO11n/ByteTrack processing"
                     result = process_video(video_path, zones, linger, save_event, on_progress)
+                    failure_stage[0] = "save processing-run summary"
+                    finish_video_run(
+                        str(run["id"]),
+                        entry_count=saved_event_counts["ENTRY"],
+                        stay_count=saved_event_counts["STAY"],
+                    )
                     progress_bar.progress(1.0, text=f"Finished · {result.frame_count:,} frames · {result.duration_seconds:.1f}s of video")
                     st.success(f"Processing complete. {len(result.incidents)} incident(s) saved with evidence.")
                     st.session_state["last_processing"] = {"frames": result.frame_count, "duration": result.duration_seconds, "incidents": len(result.incidents), "tracks": result.unique_tracks}
             except Exception as exc:
-                st.error(f"Processing failed ({type(exc).__name__}). Check the selected video, model availability, and Supabase connectivity.")
+                if run is not None:
+                    try:
+                        finish_video_run(
+                            str(run["id"]),
+                            entry_count=saved_event_counts["ENTRY"],
+                            stay_count=saved_event_counts["STAY"],
+                            status="failed",
+                        )
+                    except Exception as run_exc:
+                        logger.error("Could not mark processing run failed exception_type=%s", type(run_exc).__name__)
+                cause = exc.__cause__
+                logger.error(
+                    "CCTV processing failed stage=%s exception_type=%s cause_type=%s",
+                    failure_stage[0], type(exc).__name__, type(cause).__name__ if cause else "none",
+                )
+                if isinstance(exc, RuntimeError) and isinstance(cause, ImportError):
+                    detail = f"A required video dependency could not load ({getattr(cause, 'name', None) or type(cause).__name__})."
+                elif isinstance(exc, FileNotFoundError):
+                    detail = "A local video or model-weight file could not be found."
+                elif isinstance(exc, ValueError):
+                    detail = str(exc)
+                else:
+                    detail = "Check the Streamlit server logs for the failure stage and exception details."
+                st.error(f"Processing failed during {failure_stage[0]} ({type(exc).__name__}). {detail}")
         if st.session_state.get("last_processing"):
             result = st.session_state.last_processing
             st.caption(f"Last run: {result['frames']:,} frames · {result['duration']:.1f}s video · {result['tracks']} tracked person track(s) · {result['incidents']} incident(s)")

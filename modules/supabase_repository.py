@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-import os
+import json
 import logging
+import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -15,18 +17,82 @@ from supabase import ClientOptions, create_client
 
 logger = logging.getLogger(__name__)
 
+_URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
+_AUTH_RE = re.compile(r"\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
+_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")
+_SUPABASE_KEY_RE = re.compile(r"\bsb_(?:secret|publishable)_[A-Za-z0-9_-]+\b", re.IGNORECASE)
+_NAMED_SECRET_RE = re.compile(
+    r"(?i)(\b(?:authorization|api[_-]?key|(?:supabase[_-]?)?secret[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|token|secret|password|signature)\b\s*[\"']?\s*[:=]\s*[\"']?)([^\s,;\"'}]+)"
+)
+
+
+def _read_streamlit_supabase_config() -> dict[str, Any]:
+    try:
+        value = st.secrets.get("supabase", {})
+        return dict(value) if value else {}
+    except Exception:
+        return {}
+
+
+def _safe_error_text(value: Any, limit: int = 500) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, (dict, list, tuple)):
+        value = json.dumps(value, default=str, ensure_ascii=True)
+    text = str(value)
+    text = _URL_RE.sub("[URL REDACTED]", text)
+    text = _AUTH_RE.sub("[AUTH REDACTED]", text)
+    text = _JWT_RE.sub("[TOKEN REDACTED]", text)
+    text = _SUPABASE_KEY_RE.sub("[KEY REDACTED]", text)
+    text = _NAMED_SECRET_RE.sub(r"\1[REDACTED]", text)
+    return re.sub(r"\s+", " ", text).strip()[:limit]
+
+
+def _supabase_api_error_fields(exc: Exception) -> dict[str, Any]:
+    """Extract safe PostgREST diagnostics without serializing the request/client."""
+    response = getattr(exc, "response", None)
+    raw_status = getattr(exc, "status_code", None) or getattr(response, "status_code", None)
+    if raw_status is None:
+        raw = getattr(exc, "_raw_error", None)
+        if isinstance(raw, dict):
+            raw_status = raw.get("status") or raw.get("status_code")
+    try:
+        http_status = int(raw_status) if raw_status is not None else None
+        if http_status is not None and not 100 <= http_status <= 599:
+            http_status = None
+    except (TypeError, ValueError):
+        http_status = None
+    return {
+        "code": _safe_error_text(getattr(exc, "code", None), 100),
+        "http_status": http_status,
+        "message": _safe_error_text(getattr(exc, "message", None) or str(exc)),
+        "details": _safe_error_text(getattr(exc, "details", None)),
+        "hint": _safe_error_text(getattr(exc, "hint", None)),
+    }
+
 
 def get_client():
     load_dotenv(dotenv_path=Path(__file__).resolve().parents[1] / ".env")
-    try:
-        secrets_config = st.secrets.get("supabase", {})
-    except Exception:
-        secrets_config = {}
-    url = os.getenv("SUPABASE_URL") or secrets_config.get("url")
+    secrets_config = _read_streamlit_supabase_config()
+    env_url = os.getenv("SUPABASE_URL")
+    url = env_url or secrets_config.get("url")
     # The service role secret stays exclusively in this Python server module.
-    key = os.getenv("SUPABASE_SECRET_KEY") or secrets_config.get("secret_key") or os.getenv("SUPABASE_KEY")
+    env_secret_key = os.getenv("SUPABASE_SECRET_KEY")
+    streamlit_secret_key = secrets_config.get("secret_key")
+    legacy_key = os.getenv("SUPABASE_KEY")
+    if env_secret_key:
+        key, key_source = env_secret_key, "SUPABASE_SECRET_KEY environment variable"
+    elif streamlit_secret_key:
+        key, key_source = streamlit_secret_key, "Streamlit [supabase].secret_key"
+    else:
+        key, key_source = legacy_key, "SUPABASE_KEY environment variable fallback"
     if not url or not key:
         raise RuntimeError("Supabase configuration is missing SUPABASE_URL or a server-side key.")
+    logger.info(
+        "Supabase client configured url_source=%s key_source=%s",
+        "SUPABASE_URL environment variable" if env_url else "Streamlit [supabase].url",
+        key_source,
+    )
     return create_client(url, key, options=ClientOptions(
         postgrest_client_timeout=5,
         postgrest_client_retry=False,
@@ -84,10 +150,23 @@ def group_incidents_by_video(incidents: list[dict[str, Any]]) -> list[dict[str, 
 def start_video_run(video_name: str) -> dict[str, Any]:
     if not video_name.strip():
         raise ValueError("A source video filename is required.")
-    result = get_client().table("video_processing_runs").insert({
+    payload = {
         "video_name": video_name,
         "status": "processing",
-    }).execute()
+    }
+    try:
+        result = get_client().table("video_processing_runs").insert(payload).execute()
+    except Exception as exc:
+        fields = _supabase_api_error_fields(exc)
+        logger.error(
+            "Supabase video-run insert failed code=%s http_status=%s message=%s details=%s hint=%s",
+            fields["code"] or "unavailable",
+            fields["http_status"] if fields["http_status"] is not None else "unavailable",
+            fields["message"] or "unavailable",
+            fields["details"] or "unavailable",
+            fields["hint"] or "unavailable",
+        )
+        raise
     if not result.data:
         raise RuntimeError("Supabase did not return the new video processing run.")
     return result.data[0]

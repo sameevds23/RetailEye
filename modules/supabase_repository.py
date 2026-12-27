@@ -148,6 +148,7 @@ def group_incidents_by_video(incidents: list[dict[str, Any]]) -> list[dict[str, 
 
 
 def start_video_run(video_name: str) -> dict[str, Any]:
+    logger.error("Supabase start_video_run entered module=%s source=%s", __name__, __file__)
     if not video_name.strip():
         raise ValueError("A source video filename is required.")
     payload = {
@@ -155,6 +156,7 @@ def start_video_run(video_name: str) -> dict[str, Any]:
         "status": "processing",
     }
     try:
+        logger.error("Supabase video-run insert is about to execute")
         result = get_client().table("video_processing_runs").insert(payload).execute()
     except Exception as exc:
         fields = _supabase_api_error_fields(exc)

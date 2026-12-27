@@ -1,4 +1,5 @@
 import pandas as pd
+import re
 import streamlit as st
 
 from modules.auth import current_role, is_developer
@@ -6,6 +7,33 @@ from modules.supabase_repository import download_evidence, list_incidents, list_
 from modules.ui import render_workspace_header
 
 PAGE_SIZE = 9
+_FORMATTED_PAGE_RE = re.compile(r"page\s+(\d+)\s+of\s+\d+", re.IGNORECASE)
+
+
+def _normalize_gallery_page(value, page_count: int) -> int:
+    """Coerce persisted selectbox state to an in-range page number."""
+    if page_count <= 0:
+        return 1
+    candidate = None
+    if isinstance(value, int) and not isinstance(value, bool):
+        candidate = value
+    elif isinstance(value, str):
+        text = value.strip()
+        if text.isdecimal():
+            candidate = int(text)
+        else:
+            match = _FORMATTED_PAGE_RE.fullmatch(text)
+            if match:
+                candidate = int(match.group(1))
+    if candidate is None:
+        candidate = 1
+    return min(max(candidate, 1), page_count)
+
+
+def _on_gallery_page_change(page_count: int) -> None:
+    st.session_state["gallery_page"] = _normalize_gallery_page(
+        st.session_state.get("gallery_page_select"), page_count
+    )
 
 
 @st.cache_data(ttl=120, max_entries=256, show_spinner=False)
@@ -169,15 +197,30 @@ def render_incidents():
     with summary_right:
         if data:
             st.download_button("Export CSV", csv_rows, "retaileye_incidents.csv", "text/csv", width="stretch")
+    page_count = (len(shown) + PAGE_SIZE - 1) // PAGE_SIZE
+    raw_page = st.session_state.get("gallery_page")
+    normalized_page = _normalize_gallery_page(raw_page, page_count)
+    if raw_page != normalized_page:
+        # Keep canonical app state separate from the selectbox's client state.
+        st.session_state["gallery_page"] = normalized_page
     if not shown:
         message = "No incidents have been recorded yet." if not data else "No incidents match these filters."
         st.markdown(f'<div class="alert-note">{message}</div>', unsafe_allow_html=True)
         return
 
-    page_count = (len(shown) + PAGE_SIZE - 1) // PAGE_SIZE
-    if st.session_state.get("gallery_page", 1) > page_count:
-        st.session_state["gallery_page"] = page_count
-    page = st.selectbox("Gallery page", range(1, page_count + 1), key="gallery_page", format_func=lambda value: f"Page {value} of {page_count}")
+    widget_page = _normalize_gallery_page(st.session_state.get("gallery_page_select", normalized_page), page_count)
+    if st.session_state.get("gallery_page_select") != widget_page:
+        st.session_state["gallery_page_select"] = widget_page
+    selected_page = st.selectbox(
+        "Gallery page",
+        range(1, page_count + 1),
+        key="gallery_page_select",
+        on_change=_on_gallery_page_change,
+        args=(page_count,),
+        format_func=lambda value: f"Page {value} of {page_count}",
+    )
+    page = _normalize_gallery_page(selected_page, page_count)
+    st.session_state["gallery_page"] = page
     page_rows = shown[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
     columns = st.columns(3, gap="medium")
     for index, item in enumerate(page_rows):

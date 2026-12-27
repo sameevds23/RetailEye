@@ -26,8 +26,13 @@ class ProcessingResult:
 def _load_cv_dependencies():
     try:
         import cv2
+    except ImportError as exc:
+        logger.exception("Video dependency import failed dependency=cv2 error=%s", exc)
+        raise RuntimeError("Video processing dependencies are not installed. Install the Phase 2 requirements.") from exc
+    try:
         from ultralytics import YOLO
     except ImportError as exc:
+        logger.exception("Video dependency import failed dependency=ultralytics error=%s", exc)
         raise RuntimeError("Video processing dependencies are not installed. Install the Phase 2 requirements.") from exc
     return cv2, YOLO
 

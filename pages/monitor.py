@@ -1,4 +1,5 @@
 from pathlib import Path
+import hashlib
 import logging
 import streamlit as st
 from modules.auth import is_developer
@@ -36,6 +37,73 @@ def _duration(seconds):
         return "Unavailable"
     total = max(0, int(seconds))
     return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def _extract_zone_frame(video_path, max_width=560, max_height=360):
+    """Return a proportional RGB PIL preview of the first decodable video frame."""
+    import cv2
+    from PIL import Image
+
+    capture = cv2.VideoCapture(str(video_path))
+    try:
+        if not capture.isOpened():
+            return None
+        ok, frame = capture.read()
+        if not ok or frame is None or frame.size == 0:
+            return None
+        source_height, source_width = frame.shape[:2]
+        scale = min(1.0, max_width / source_width, max_height / source_height)
+        display_width = max(1, round(source_width * scale))
+        display_height = max(1, round(source_height * scale))
+        if (display_width, display_height) != (source_width, source_height):
+            interpolation = cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR
+            frame = cv2.resize(frame, (display_width, display_height), interpolation=interpolation)
+        return Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    finally:
+        capture.release()
+
+
+def _rectangle_to_zone_percent(rectangle, canvas_width, canvas_height, background_fit=None):
+    """Convert a Fabric rectangle into clamped video-frame percentage bounds."""
+    if not isinstance(rectangle, dict) or canvas_width <= 0 or canvas_height <= 0:
+        return None
+    try:
+        width = float(rectangle["width"]) * abs(float(rectangle.get("scaleX", 1)))
+        height = float(rectangle["height"]) * abs(float(rectangle.get("scaleY", 1)))
+        left = float(rectangle["left"])
+        top = float(rectangle["top"])
+        origin_offsets = {"left": 0.0, "top": 0.0, "center": 0.5, "right": 1.0, "bottom": 1.0}
+        left -= origin_offsets.get(str(rectangle.get("originX", "left")).lower(), 0.0) * width
+        top -= origin_offsets.get(str(rectangle.get("originY", "top")).lower(), 0.0) * height
+        x1, x2 = sorted((left, left + width))
+        y1, y2 = sorted((top, top + height))
+        if background_fit:
+            scale_x = float(background_fit.get("scale_x", 1))
+            scale_y = float(background_fit.get("scale_y", 1))
+            if scale_x <= 0 or scale_y <= 0:
+                return None
+            x1, x2 = ((x1 - float(background_fit.get("offset_x", 0))) / scale_x,
+                      (x2 - float(background_fit.get("offset_x", 0))) / scale_x)
+            y1, y2 = ((y1 - float(background_fit.get("offset_y", 0))) / scale_y,
+                      (y2 - float(background_fit.get("offset_y", 0))) / scale_y)
+            image_width = float(background_fit.get("natural_width", canvas_width))
+            image_height = float(background_fit.get("natural_height", canvas_height))
+        else:
+            image_width, image_height = float(canvas_width), float(canvas_height)
+        if image_width <= 0 or image_height <= 0:
+            return None
+        x1, x2 = max(0.0, min(image_width, x1)), max(0.0, min(image_width, x2))
+        y1, y2 = max(0.0, min(image_height, y1)), max(0.0, min(image_height, y2))
+        if x2 <= x1 or y2 <= y1:
+            return None
+        return {
+            "x": x1 / image_width * 100,
+            "y": y1 / image_height * 100,
+            "width": (x2 - x1) / image_width * 100,
+            "height": (y2 - y1) / image_height * 100,
+        }
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
 
 
 def _remove_selected_video():
@@ -204,19 +272,103 @@ def render_monitor():
         except Exception as exc:
             zones = []
             st.error(f"Could not load zones from Supabase ({type(exc).__name__}).")
-        with st.form("zone_form", clear_on_submit=True):
-            name = st.text_input("Zone name", placeholder="e.g. Stockroom")
-            c1, c2 = st.columns(2)
-            with c1: x = st.number_input("Left (x)", 0, 99, 10); y = st.number_input("Top (y)", 0, 99, 10)
-            with c2: width = st.number_input("Width", 1, 100, 30); height = st.number_input("Height", 1, 100, 25)
-            add = st.form_submit_button("＋ Add zone", width="stretch")
-        if add:
-            if not name.strip(): st.warning("Enter a zone name first.")
-            elif x + width > 100 or y + height > 100: st.warning("The rectangle must fit within the 0–100 frame coordinates.")
-            elif not meta: st.warning("Select a recording first so this zone is saved for that video.")
+        if meta and video_path:
+            video_token = hashlib.sha256(
+                f"{meta['name']}:{st.session_state.get('video_hash') or video_path}".encode("utf-8")
+            ).hexdigest()[:12]
+            frame_cache_key = (str(video_path), video_path.stat().st_mtime_ns, video_path.stat().st_size)
+            if st.session_state.get("monitor_zone_frame_key") != frame_cache_key:
+                try:
+                    st.session_state["monitor_zone_frame"] = _extract_zone_frame(video_path)
+                    st.session_state["monitor_zone_frame_key"] = frame_cache_key
+                except Exception as exc:
+                    st.session_state["monitor_zone_frame"] = None
+                    st.session_state["monitor_zone_frame_key"] = frame_cache_key
+                    logger.warning("Could not extract zone-selection frame exception_type=%s", type(exc).__name__)
+            frame = st.session_state.get("monitor_zone_frame")
+            if frame is None:
+                st.warning("A frame could not be decoded for zone selection. Use the manual coordinate fallback below.")
             else:
-                try: save_zone({"name": name.strip(), "x": x, "y": y, "width": width, "height": height}, video_name=meta["name"]); st.rerun()
-                except Exception as exc: st.error(f"Could not save zone ({type(exc).__name__}).")
+                st.caption("Drag once over the video frame to mark a restricted area. Save one rectangle at a time.")
+                try:
+                    from streamlit_drawable_canvas import st_canvas
+                except ImportError:
+                    st.warning("The drawing component is unavailable. Use the manual coordinate fallback below.")
+                else:
+                    revision_key = f"monitor_zone_canvas_revision_{video_token}"
+                    st.session_state.setdefault(revision_key, 0)
+                    canvas_result = st_canvas(
+                        fill_color="rgba(214, 111, 71, 0.20)",
+                        stroke_width=2,
+                        stroke_color="#D66F47",
+                        background_image=frame,
+                        background_image_fit="contain",
+                        update_streamlit=True,
+                        height=frame.height,
+                        width=frame.width,
+                        drawing_mode="rect",
+                        key=f"monitor_zone_canvas_{video_token}_{st.session_state[revision_key]}",
+                    )
+                    json_data = getattr(canvas_result, "json_data", None)
+                    objects = json_data.get("objects", []) if isinstance(json_data, dict) else []
+                    if not isinstance(objects, list):
+                        objects = []
+                    rectangles = [
+                        obj for obj in objects
+                        if isinstance(obj, dict)
+                        and str(obj.get("type", "")).lower() in {"rect", "labeledrect"}
+                    ]
+                    last_saved_key = f"monitor_zone_last_saved_{video_token}"
+                    if not rectangles:
+                        st.session_state.pop(last_saved_key, None)
+                    zone_name = st.text_input(
+                        "Zone name", placeholder="e.g. Stockroom", key=f"monitor_zone_name_{video_token}"
+                    )
+                    if st.button("＋ Save Zone", key=f"monitor_save_zone_{video_token}", width="stretch"):
+                        if not zone_name.strip():
+                            st.warning("Enter a zone name first.")
+                        elif not meta:
+                            st.warning("Select a recording first so this zone is saved for that video.")
+                        elif len(rectangles) != 1:
+                            st.warning("Draw exactly one valid rectangle before saving the zone.")
+                        else:
+                            zone_bounds = _rectangle_to_zone_percent(
+                                rectangles[0], frame.width, frame.height,
+                                getattr(canvas_result, "background_fit", None),
+                            )
+                            if zone_bounds is None:
+                                st.warning("The rectangle must have a visible area inside the video frame.")
+                            else:
+                                fingerprint = (
+                                    zone_name.strip(), *(round(zone_bounds[key], 6) for key in ("x", "y", "width", "height"))
+                                )
+                                if st.session_state.get(last_saved_key) == fingerprint:
+                                    st.warning("That zone was already saved. Draw a new rectangle to save another zone.")
+                                else:
+                                    try:
+                                        save_zone({"name": zone_name.strip(), **zone_bounds}, video_name=meta["name"])
+                                        st.session_state[last_saved_key] = fingerprint
+                                        st.session_state[revision_key] += 1
+                                        st.rerun()
+                                    except Exception as exc:
+                                        st.error(f"Could not save zone ({type(exc).__name__}).")
+        else:
+            st.info("Select a recording to draw a zone over its video frame.")
+
+        with st.expander("Manual coordinate entry (fallback)"):
+            with st.form("zone_form", clear_on_submit=True):
+                manual_name = st.text_input("Zone name", placeholder="e.g. Stockroom", key="manual_zone_name")
+                c1, c2 = st.columns(2)
+                with c1: x = st.number_input("Left (x)", 0, 99, 10); y = st.number_input("Top (y)", 0, 99, 10)
+                with c2: width = st.number_input("Width", 1, 100, 30); height = st.number_input("Height", 1, 100, 25)
+                add = st.form_submit_button("＋ Add zone", width="stretch")
+            if add:
+                if not manual_name.strip(): st.warning("Enter a zone name first.")
+                elif x + width > 100 or y + height > 100: st.warning("The rectangle must fit within the 0–100 frame coordinates.")
+                elif not meta: st.warning("Select a recording first so this zone is saved for that video.")
+                else:
+                    try: save_zone({"name": manual_name.strip(), "x": x, "y": y, "width": width, "height": height}, video_name=meta["name"]); st.rerun()
+                    except Exception as exc: st.error(f"Could not save zone ({type(exc).__name__}).")
         if zones:
             st.caption("Coordinates are percentages of the video frame. Person zone checks use the bottom centre of each box.")
             preview = '<div style="height:160px;position:relative;overflow:hidden;border:1px solid #D9E1D9;border-radius:7px;background:repeating-linear-gradient(0deg,#F8FAF7,#F8FAF7 39px,#E8EEE7 40px),repeating-linear-gradient(90deg,transparent,transparent 39px,#E8EEE7 40px)">'
